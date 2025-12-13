@@ -21,21 +21,15 @@ class MyApp extends StatelessWidget {
   Future<Widget> _getStartScreen() async {
     final user = FirebaseAuth.instance.currentUser;
 
-    // ✅ If user not logged in → go to login
     if (user == null) return const LoginScreen();
 
-    // ✅ If logged in → fetch role from Firestore
-    final doc = await FirebaseFirestore.instance.collection('users').doc(user.uid).get();
-
+    final doc =
+        await FirebaseFirestore.instance.collection('users').doc(user.uid).get();
     if (!doc.exists) return const LoginScreen();
 
-    final role = doc['role'];
-
-    if (role == 'Driver') {
-      return const DriverHome();
-    } else {
-      return const RiderHome();
-    }
+    final role = doc['role'] as String? ?? 'Rider';
+    if (role == 'Driver') return const DriverHome();
+    return const RiderHome();
   }
 
   @override
@@ -43,25 +37,18 @@ class MyApp extends StatelessWidget {
     return MaterialApp(
       title: 'Rydex App',
       debugShowCheckedModeBanner: false,
-
-      // ✅ Named routes for logout navigation
       routes: {
         '/login': (context) => const LoginScreen(),
         '/driverHome': (context) => const DriverHome(),
         '/riderHome': (context) => const RiderHome(),
       },
-
       home: FutureBuilder<Widget>(
         future: _getStartScreen(),
         builder: (context, snapshot) {
           if (snapshot.connectionState == ConnectionState.waiting) {
-            return const Scaffold(
-              body: Center(child: CircularProgressIndicator()),
-            );
+            return const Scaffold(body: Center(child: CircularProgressIndicator()));
           } else if (snapshot.hasError) {
-            return const Scaffold(
-              body: Center(child: Text("Error loading app")),
-            );
+            return const Scaffold(body: Center(child: Text("Error loading app")));
           } else {
             return snapshot.data!;
           }

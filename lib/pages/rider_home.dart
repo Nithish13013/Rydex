@@ -1,11 +1,7 @@
-import 'dart:convert';
 import 'package:flutter/material.dart';
-import 'package:flutter_map/flutter_map.dart';
-import 'package:latlong2/latlong.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:cloud_firestore/cloud_firestore.dart';
-import 'package:location/location.dart';
-import 'package:http/http.dart' as http;
+import 'chat_screen.dart';
 
 class RiderHome extends StatefulWidget {
   const RiderHome({super.key});
@@ -17,99 +13,151 @@ class RiderHome extends StatefulWidget {
 class _RiderHomeState extends State<RiderHome> {
   final _auth = FirebaseAuth.instance;
   final _firestore = FirebaseFirestore.instance;
-  final MapController _mapController = MapController();
-
-  LocationData? _currentLocation;
-  bool _loading = true;
-  List<LatLng> _routePoints = [];
-
-  static const _orsApiKey =
-      'eyJvcmciOiI1YjNjZTM1OTc4NTExMTAwMDFjZjYyNDgiLCJpZCI6IjhiNDI1MDZjMTRmNDRiMGFhYmMxZjA2ZjFjZGJkNTI2IiwiaCI6Im11cm11cjY0In0=';
-
-  @override
-  void initState() {
-    super.initState();
-    _getLocation();
-  }
-
-  Future<void> _getLocation() async {
-    Location location = Location();
-    bool serviceEnabled = await location.serviceEnabled();
-    if (!serviceEnabled) {
-      serviceEnabled = await location.requestService();
-      if (!serviceEnabled) return;
-    }
-
-    PermissionStatus permissionGranted = await location.hasPermission();
-    if (permissionGranted == PermissionStatus.denied) {
-      permissionGranted = await location.requestPermission();
-      if (permissionGranted != PermissionStatus.granted) return;
-    }
-
-    final loc = await location.getLocation();
-    setState(() {
-      _currentLocation = loc;
-      _loading = false;
-    });
-  }
-
-  Future<void> _drawRoute(LatLng start, LatLng end) async {
-    final url =
-        'https://api.openrouteservice.org/v2/directions/driving-car?api_key=$_orsApiKey&start=${start.longitude},${start.latitude}&end=${end.longitude},${end.latitude}';
-    final res = await http.get(Uri.parse(url));
-    if (res.statusCode == 200) {
-      final data = jsonDecode(res.body);
-      final coords = data['features'][0]['geometry']['coordinates'] as List;
-      setState(() {
-        _routePoints =
-            coords.map((c) => LatLng(c[1].toDouble(), c[0].toDouble())).toList();
-      });
-    }
-  }
-
-  void _bookRide() async {
-    final destinationController = TextEditingController();
-
-    showDialog(
-      context: context,
-      builder: (context) => AlertDialog(
-        title: const Text("Enter destination"),
-        content: TextField(
-          controller: destinationController,
-          decoration: const InputDecoration(hintText: "Eg: Airport"),
-        ),
-        actions: [
-          TextButton(
-            onPressed: () async {
-              Navigator.pop(context);
-              await _firestore.collection('rideRequests').doc(_auth.currentUser!.uid).set({
-                'riderId': _auth.currentUser!.uid,
-                'riderName': _auth.currentUser!.email,
-                'pickup': {
-                  'lat': _currentLocation!.latitude,
-                  'lng': _currentLocation!.longitude
-                },
-                'destination': destinationController.text.trim(),
-                'status': 'waiting',
-                'driverId': null,
-                'driverLocation': null,
-              });
-            },
-            child: const Text("Book Ride"),
-          )
-        ],
-      ),
-    );
-  }
+  final searchController = TextEditingController();
 
   void _logout() async {
     await _auth.signOut();
-    Navigator.pushReplacementNamed(context, '/login');
+    if (mounted) {
+      Navigator.pushReplacementNamed(context, '/login');
+    }
+  }
+
+  // =========================================================
+  // CANCEL RIDE (RIDER)
+  // =========================================================
+  Future<void> cancelRide(String rideId) async {
+    await _firestore.collection('rideRequests').doc(rideId).update({
+      'status': 'cancelled_by_rider',
+      'cancelledAt': FieldValue.serverTimestamp(),
+    });
+
+    if (mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text("Ride cancelled successfully")),
+      );
+    }
+  }
+
+  // ---------------------------------------------------------
+  // SCHEDULE RIDE POPUP
+  // ---------------------------------------------------------
+  Future<void> scheduleRide(Map<String, dynamic> vehicle) async {
+    final user = _auth.currentUser!;
+    final pickupController = TextEditingController();
+
+    showDialog(
+      context: context,
+      builder: (context) {
+        DateTime? pickedDate;
+        TimeOfDay? pickedTime;
+
+        return StatefulBuilder(
+          builder: (context, setState) {
+            return AlertDialog(
+              title: const Text("Schedule Ride"),
+              content: SingleChildScrollView(
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    TextField(
+                      controller: pickupController,
+                      decoration:
+                          const InputDecoration(labelText: "Pickup Location"),
+                    ),
+                    const SizedBox(height: 8),
+
+                    ListTile(
+                      title: Text(
+                        pickedDate == null
+                            ? "Pick date"
+                            : pickedDate.toString().split(' ')[0],
+                      ),
+                      trailing: const Icon(Icons.calendar_month),
+                      onTap: () async {
+                        final d = await showDatePicker(
+                          context: context,
+                          initialDate: DateTime.now(),
+                          firstDate: DateTime.now(),
+                          lastDate: DateTime.now().add(const Duration(days: 365)),
+                        );
+                        if (d != null) setState(() => pickedDate = d);
+                      },
+                    ),
+
+                    ListTile(
+                      title: Text(
+                        pickedTime == null
+                            ? "Pick time"
+                            : pickedTime!.format(context),
+                      ),
+                      trailing: const Icon(Icons.access_time),
+                      onTap: () async {
+                        final t = await showTimePicker(
+                          context: context,
+                          initialTime: TimeOfDay.now(),
+                        );
+                        if (t != null) setState(() => pickedTime = t);
+                      },
+                    ),
+                  ],
+                ),
+              ),
+              actions: [
+                TextButton(
+                    onPressed: () => Navigator.pop(context),
+                    child: const Text("Cancel")),
+                ElevatedButton(
+                  child: const Text("Request"),
+                  onPressed: () async {
+                    if (pickedDate == null || pickedTime == null) return;
+
+                    final schedule = DateTime(
+                      pickedDate!.year,
+                      pickedDate!.month,
+                      pickedDate!.day,
+                      pickedTime!.hour,
+                      pickedTime!.minute,
+                    );
+
+                    Navigator.pop(context);
+
+                    await _firestore.collection('rideRequests').add({
+                      'riderId': user.uid,
+                      'riderEmail': user.email,
+                      'vehicleId': vehicle['id'],
+                      'vehicleType': vehicle['type'],
+                      'vehicleModel': vehicle['model'],
+                      'pickupLocation': pickupController.text.trim(),
+                      'city': vehicle['availableCity'],
+                      'schedule': schedule.toIso8601String(),
+                      'status': 'waiting',
+                      'createdAt': FieldValue.serverTimestamp(),
+                      'driverId': vehicle['driverId'],
+                      'driverEmail': null,
+                    });
+                  },
+                ),
+              ],
+            );
+          },
+        );
+      },
+    );
   }
 
   @override
+  void dispose() {
+    searchController.dispose();
+    super.dispose();
+  }
+
+  // =========================================================
+  // UI
+  // =========================================================
+  @override
   Widget build(BuildContext context) {
     final user = _auth.currentUser!;
+
     return Scaffold(
       appBar: AppBar(
         title: const Text('Rider Dashboard'),
@@ -118,89 +166,134 @@ class _RiderHomeState extends State<RiderHome> {
           onPressed: _logout,
         ),
       ),
-      floatingActionButton: FloatingActionButton.extended(
-        onPressed: _bookRide,
-        icon: const Icon(Icons.directions_car),
-        label: const Text("Book Ride"),
-      ),
-      body: StreamBuilder<DocumentSnapshot>(
-        stream: _firestore.collection('rideRequests').doc(user.uid).snapshots(),
-        builder: (context, snapshot) {
-          if (_loading) return const Center(child: CircularProgressIndicator());
-          if (!snapshot.hasData || !snapshot.data!.exists) {
-            return const Center(child: Text("No active ride. Tap 'Book Ride'"));
-          }
+      body: Padding(
+        padding: const EdgeInsets.all(8.0),
+        child: Column(
+          children: [
 
-          final ride = snapshot.data!;
-          final pickup = ride['pickup'];
-          final driverLoc = ride['driverLocation'];
-          final status = ride['status'];
-          final destination = ride['destination'];
-
-          if (driverLoc != null) {
-            _drawRoute(
-              LatLng(driverLoc['lat'], driverLoc['lng']),
-              LatLng(pickup['lat'], pickup['lng']),
-            );
-          }
-
-          return Column(
-            children: [
-              Expanded(
-                child: FlutterMap(
-                  mapController: _mapController,
-                  options: MapOptions(
-                    initialCenter: LatLng(pickup['lat'], pickup['lng']),
-                    initialZoom: 14,
+            // SEARCH
+            Row(
+              children: [
+                Expanded(
+                  child: TextField(
+                    controller: searchController,
+                    decoration:
+                        const InputDecoration(labelText: "Search city"),
                   ),
-                  children: [
-                    TileLayer(
-                      urlTemplate:
-                          'https://tile.openstreetmap.org/{z}/{x}/{y}.png',
-                      userAgentPackageName: 'com.example.rydexapp',
-                    ),
-                    PolylineLayer(
-                      polylines: [
-                        Polyline(
-                          points: _routePoints,
-                          color: Colors.green,
-                          strokeWidth: 4,
-                        ),
-                      ],
-                    ),
-                    MarkerLayer(markers: [
-                      Marker(
-                        point: LatLng(pickup['lat'], pickup['lng']),
-                        width: 60,
-                        height: 60,
-                        child: const Icon(Icons.location_pin,
-                            color: Colors.red, size: 35),
-                      ),
-                      if (driverLoc != null)
-                        Marker(
-                          point: LatLng(driverLoc['lat'], driverLoc['lng']),
-                          width: 60,
-                          height: 60,
-                          child: const Icon(Icons.local_taxi,
-                              color: Colors.blue, size: 35),
-                        ),
-                    ]),
-                  ],
                 ),
+                IconButton(
+                  icon: const Icon(Icons.search),
+                  onPressed: () => setState(() {}),
+                ),
+              ],
+            ),
+
+            const SizedBox(height: 8),
+
+            // VEHICLES
+            Expanded(
+              child: StreamBuilder<QuerySnapshot>(
+                stream: searchController.text.trim().isEmpty
+                    ? _firestore.collection('vehicles').snapshots()
+                    : _firestore
+                        .collection('vehicles')
+                        .where('availableCity',
+                            isEqualTo: searchController.text.trim())
+                        .snapshots(),
+                builder: (context, snapshot) {
+                  if (!snapshot.hasData) {
+                    return const Center(child: CircularProgressIndicator());
+                  }
+
+                  return ListView(
+                    children: snapshot.data!.docs.map((v) {
+                      final vehicle = {
+                        'id': v.id,
+                        'type': v['type'],
+                        'model': v['model'],
+                        'availableCity': v['availableCity'],
+                        'driverId': v['driverId'],
+                      };
+
+                      return Card(
+                        child: ListTile(
+                          title: Text("${v['type']} - ${v['model']}"),
+                          subtitle: Text("City: ${v['availableCity']}"),
+                          trailing: ElevatedButton(
+                            child: const Text("Schedule"),
+                            onPressed: () => scheduleRide(vehicle),
+                          ),
+                        ),
+                      );
+                    }).toList(),
+                  );
+                },
               ),
-              const SizedBox(height: 10),
-              Text(
-                status == 'accepted'
-                    ? "🚗 Driver is on the way!"
-                    : "⏳ Waiting for driver...",
-                style:
-                    const TextStyle(fontSize: 18, fontWeight: FontWeight.bold),
+            ),
+
+            const Divider(),
+            const Text("My Bookings", style: TextStyle(fontSize: 18)),
+
+            // BOOKINGS
+            Expanded(
+              child: StreamBuilder<QuerySnapshot>(
+                stream: _firestore
+                    .collection('rideRequests')
+                    .where('riderId', isEqualTo: user.uid)
+                    .orderBy('createdAt', descending: true)
+                    .snapshots(),
+                builder: (context, snapshot) {
+                  if (!snapshot.hasData) {
+                    return const Center(child: CircularProgressIndicator());
+                  }
+
+                  return ListView(
+                    children: snapshot.data!.docs.map((r) {
+                      final data = r.data() as Map<String, dynamic>;
+                      final status = data['status'];
+
+                      return Card(
+                        child: ListTile(
+                          title: Text(
+                              "${data['vehicleType']} • ${data['vehicleModel']}"),
+                          subtitle: Text("Status: $status"),
+
+                          trailing: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+
+                              // CHAT
+                              if (status == 'accepted')
+                                IconButton(
+                                  icon: const Icon(Icons.chat),
+                                  onPressed: () {
+                                    Navigator.push(
+                                      context,
+                                      MaterialPageRoute(
+                                        builder: (_) =>
+                                            ChatScreen(rideId: r.id),
+                                      ),
+                                    );
+                                  },
+                                ),
+
+                              // CANCEL (ONLY AFTER ACCEPT)
+                              if (status == 'accepted')
+                                IconButton(
+                                  icon: const Icon(Icons.cancel, color: Colors.red),
+                                  onPressed: () => cancelRide(r.id),
+                                ),
+                            ],
+                          ),
+                        ),
+                      );
+                    }).toList(),
+                  );
+                },
               ),
-              Text("Destination: $destination"),
-              const SizedBox(height: 15),
-            ],
-          );
-        },
+            ),
+          ],
+        ),
       ),
     );
   }
